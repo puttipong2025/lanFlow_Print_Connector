@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">LanFlow Virtual Printer</string>
+    <string name="virtual_printer_name">LanFlow Thermal 58/80mm</string>
+    <string name="print_service_vendor">LanFlow</string>
+    <string name="preview_notification_channel">Print previews</string>
+    <string name="preview_notification_title">ใบเสร็จพร้อมตรวจสอบ</string>
+    <string name="preview_notification_text">แตะเพื่อเปิดพรีวิวและส่งไปยังเครื่องพิมพ์</string>
+</resources>

@@ -1,0 +1,5 @@
+interface:
+  display_name: "Project Memory — Print Connector"
+  short_description: "โหลดและตรวจ context ของ Print Connector"
+  default_prompt: "Use $codex-project-memory-lanflow-print-connector to load Connector context and route verified write-back to its writer skill."
+
