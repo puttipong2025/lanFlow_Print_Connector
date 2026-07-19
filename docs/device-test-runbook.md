@@ -21,15 +21,23 @@ $adb='C:\Users\Do\AppData\Local\Android\Sdk\platform-tools\adb.exe'
   com.lanflow.printconnector.test/com.lanflow.printconnector.LanFlowInstrumentationRunner
 ```
 
-Expected output includes `PDF renderer and DataStore device checks passed`. The PDF is a synthetic
-test-only cache file and is deleted in `finally`; production still never creates an app-owned PDF.
+Expected output includes `Non-seekable PDF pipe, renderer, and DataStore checks passed`. The check
+writes a synthetic PDF through `ParcelFileDescriptor.createPipe()`, normalizes it into bounded RAM,
+then verifies that `PdfRenderer` can open the seekable proxy descriptor. No PDF file is created.
 
 ## 3. Print Spooler lifecycle matrix
 
+Before testing Chrome, open the app settings card and tap **พิมพ์ทดสอบสั้น ๆ**. The output contains plain ASCII (`LANFLOW SPP TEST`, `TEXT OK`), a bordered/striped `GS v 0` raster, and `END`.
+
+- Text and raster visible: Bluetooth SPP and the selected raster mode work; investigate PDF preview, threshold, and rendered ink if Chrome output is blank.
+- Text visible but raster missing: select `ปกติ m=48 (compatibility)` and retry. Do not use double-width/height modes as a permanent receipt fix because they can clip full-width pages.
+- Only feed/cut with a blank sheet: verify the thermal side of the paper, print-head self-test, and ESC/POS emulation. The connection alone is proven, but neither text nor raster printing is proven.
+- The selected mode is stored as non-secret local DataStore configuration and is used by both diagnostic and Chrome auto-print paths.
+
 1. Enable **LanFlow Thermal 58/80mm** in Android print settings.
 2. From Chrome, print a sanitized HTML receipt and verify both 58 × 200 mm and 80 × 200 mm media.
-3. Confirm `QUEUED → STARTED → BLOCKED`, notification tap, first-page preview, then
-   `BLOCKED → STARTED → COMPLETED`.
+3. Confirm `QUEUED → STARTED → BLOCKED`, first-page preparation, then automatic
+   `BLOCKED → STARTED → COMPLETED` without tapping a second Bluetooth print button. Notification/preview remains available for observation and cancellation.
 4. Submit a second job while the first is blocked; it must fail without replacing the preview.
 5. Cancel from preview, during Bluetooth connect, and during a long raster write. Each cancellation
    must close promptly and leave no active preview/job.
@@ -53,6 +61,8 @@ Do not capture PDF bytes, receipt text, full Bluetooth addresses, or pairing PIN
 - Exact-page fixture: content near the final row is not cropped.
 - Blank and multipage fixtures: each page remains ordered and bounded to 256-row raster bands.
 - Mixed Thai/English/numeric fixture: glyphs are raster-correct without printer code pages.
+- Proportional-fit fixture: a PDF whose visible content occupies about 70% of the page is enlarged on both axes up to 1.4× and centered within roughly four dots of each print-head edge; already-full-width content is not shrunk. Confirm separately on 58 mm and 80 mm paper that glyphs are larger without looking stretched, the receipt may be proportionally longer, and no table border or final row is clipped.
+- Android Print Spooler still previews the source PDF before Connector rendering. Use the Compose preview or physical paper to validate Connector horizontal fitting; change the sender's print CSS when the system-dialog preview itself must be near-edge.
 - Longest fixture and repeated prints: no missing rows, duplicated pages, OOM, or retained preview.
 
 ## 5. Bluetooth and XP-N160II failure matrix

@@ -6,6 +6,11 @@ import android.os.Bundle
 
 /** Minimal offline device-check runner; it never reads or logs print payloads. */
 class LanFlowInstrumentationRunner : Instrumentation() {
+    override fun onCreate(arguments: Bundle?) {
+        super.onCreate(arguments)
+        start()
+    }
+
     override fun onStart() {
         val results = Bundle()
         try {
@@ -13,7 +18,7 @@ class LanFlowInstrumentationRunner : Instrumentation() {
             val appContext = targetContext
             PdfPageRendererDeviceCheck.run(appContext)
             ConnectorSettingsStoreDeviceCheck.run(appContext)
-            results.putString("stream", "PDF renderer and DataStore device checks passed")
+            results.putString("stream", "Non-seekable PDF pipe, renderer, and DataStore checks passed")
             finish(Activity.RESULT_OK, results)
         } catch (error: Throwable) {
             results.putString(

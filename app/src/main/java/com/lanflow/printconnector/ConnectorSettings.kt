@@ -18,6 +18,7 @@ data class ConnectorSettings(
     val rasterThreshold: Int = BitmapEscPosEncoder.DEFAULT_THRESHOLD,
     val bottomGuardDots: Int = BitmapEscPosEncoder.DEFAULT_BOTTOM_GUARD_DOTS,
     val rasterBandHeightDots: Int = BitmapEscPosEncoder.DEFAULT_BAND_HEIGHT_DOTS,
+    val gsV0Mode: EscPosRasterEncoder.GsV0Mode = EscPosRasterEncoder.GsV0Mode.NORMAL_BINARY,
     val feedLines: Int = 4,
     val cutAfterPrint: Boolean = true,
 )
@@ -31,6 +32,7 @@ class ConnectorSettingsStore(context: Context) {
     private val rasterThreshold = intPreferencesKey("raster_threshold")
     private val bottomGuardDots = intPreferencesKey("bottom_guard_dots")
     private val rasterBandHeightDots = intPreferencesKey("raster_band_height_dots")
+    private val gsV0Mode = stringPreferencesKey("gs_v_0_mode")
     private val feedLines = intPreferencesKey("feed_lines")
     private val cutAfterPrint = booleanPreferencesKey("cut_after_print")
 
@@ -45,11 +47,14 @@ class ConnectorSettingsStore(context: Context) {
             bottomGuardDots = (saved[bottomGuardDots] ?: BitmapEscPosEncoder.DEFAULT_BOTTOM_GUARD_DOTS).coerceIn(0, 512),
             rasterBandHeightDots = (saved[rasterBandHeightDots] ?: BitmapEscPosEncoder.DEFAULT_BAND_HEIGHT_DOTS)
                 .coerceIn(32, 512),
+            gsV0Mode = EscPosRasterEncoder.GsV0Mode.fromStoredValue(saved[gsV0Mode]),
             feedLines = saved[feedLines] ?: 4,
             cutAfterPrint = saved[cutAfterPrint] ?: true,
         )
     }
 
     suspend fun savePrinter(name: String, address: String) = dataStore.edit { it[this.name] = name; it[this.address] = address }
+    suspend fun saveGsV0Mode(mode: EscPosRasterEncoder.GsV0Mode) =
+        dataStore.edit { it[gsV0Mode] = mode.name }
     suspend fun forgetPrinter() = dataStore.edit { it.remove(address); it.remove(name) }
 }

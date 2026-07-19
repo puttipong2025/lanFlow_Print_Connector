@@ -59,11 +59,13 @@ object InMemoryPrintSpooler {
 
     private data class ActiveJob(
         val printJob: PrintJob,
-        var descriptor: ParcelFileDescriptor?,
+        var incomingDescriptor: ParcelFileDescriptor?,
+        val declaredPdfSize: Long,
         val media: ThermalMediaProfile,
         val jobName: String,
         val jobToken: String,
         val cancelRequested: AtomicBoolean = AtomicBoolean(false),
+        var pdfDocument: InMemoryPdfDocument? = null,
         var previewBitmap: Bitmap? = null,
         var previewTask: Job? = null,
         var transport: SppPrinterTransport? = null,
@@ -113,7 +115,8 @@ object InMemoryPrintSpooler {
                 check(printJob.start()) { "Print Spooler refused to start the job" }
             }
 
-            descriptor = printJob.document.data
+            val printDocument = printJob.document
+            descriptor = requireNotNull(printDocument.data) { "Print Spooler did not provide PDF data" }
             if (initialState == PrintJobLifecycleState.QUEUED) {
                 check(printJob.block("รอยืนยันพิมพ์ใน LanFlow")) {
                     "Print Spooler refused to block the job"
@@ -130,7 +133,8 @@ object InMemoryPrintSpooler {
             }
             val held = ActiveJob(
                 printJob = printJob,
-                descriptor = descriptor,
+                incomingDescriptor = descriptor,
+                declaredPdfSize = printDocument.info.dataSize,
                 media = media,
                 jobName = info.label?.takeIf { it.isNotBlank() } ?: "งานพิมพ์จาก Chrome",
                 jobToken = Integer.toHexString(printJob.id.toString().hashCode()),
@@ -152,21 +156,39 @@ object InMemoryPrintSpooler {
     }
 
     private suspend fun renderPreview(context: Context, held: ActiveJob) {
-        var duplicate: ParcelFileDescriptor? = null
+        var inMemoryDocument: InMemoryPdfDocument? = null
+        var previewDescriptor: ParcelFileDescriptor? = null
         var preview: Bitmap? = null
         try {
-            duplicate = withContext(Dispatchers.IO) {
-                val source = requireNotNull(held.descriptor) { "PDF descriptor was released" }
-                ParcelFileDescriptor.dup(source.fileDescriptor)
+            val source = requireNotNull(held.incomingDescriptor) { "PDF descriptor was released" }
+            inMemoryDocument = withContext(Dispatchers.IO) {
+                InMemoryPdfDocument.readFrom(
+                    context = context,
+                    source = source,
+                    declaredSize = held.declaredPdfSize,
+                )
+            }
+            held.incomingDescriptor = null // readFrom fully consumed and closed the spooler stream.
+            if (active !== held || held.cancelRequested.get()) {
+                inMemoryDocument.close()
+                inMemoryDocument = null
+                return
+            }
+            held.pdfDocument = inMemoryDocument
+            inMemoryDocument = null
+            logEvent(held, "pdf_buffered bytes=${held.pdfDocument?.sizeBytes ?: 0}")
+
+            previewDescriptor = withContext(Dispatchers.IO) {
+                requireNotNull(held.pdfDocument) { "In-memory PDF was released" }.openDescriptor()
             }
             val result = withContext(Dispatchers.Default) {
                 val renderer = try {
-                    PdfRenderer(requireNotNull(duplicate))
+                    PdfRenderer(requireNotNull(previewDescriptor))
                 } catch (error: Throwable) {
-                    duplicate?.closeQuietly()
+                    previewDescriptor?.closeQuietly()
                     throw error
                 }
-                duplicate = null // PdfRenderer now owns and closes this duplicate.
+                previewDescriptor = null // PdfRenderer now owns and closes this proxy descriptor.
                 renderer.use {
                     require(it.pageCount in 1..PdfPageRenderer.MAX_PAGE_COUNT) {
                         "PDF ต้องมี 1-${PdfPageRenderer.MAX_PAGE_COUNT} หน้า"
@@ -195,9 +217,17 @@ object InMemoryPrintSpooler {
             preview = null // Ownership is now held by ActiveJob and the UI state.
             logEvent(held, "preview_ready pages=${result.second}")
             showPreviewNotification(context)
+            val settings = withContext(Dispatchers.IO) { ConnectorSettingsStore(context).get() }
+            if (settings.printerAddress == null) {
+                logEvent(held, "auto_print_waiting reason=no_saved_printer")
+            } else {
+                logEvent(held, "auto_print_requested gs_v_0=${settings.gsV0Mode.name}")
+                print(context, settings)
+            }
         } catch (error: Throwable) {
             preview?.takeUnless(Bitmap::isRecycled)?.recycle()
-            duplicate?.closeQuietly()
+            previewDescriptor?.closeQuietly()
+            inMemoryDocument?.close()
             if (active === held) terminate(
                 context = context,
                 held = held,
@@ -217,10 +247,9 @@ object InMemoryPrintSpooler {
             }
             held.isPrinting = true
             mutableState.value = PrintPreviewState.Connecting(held.jobName)
-            val descriptor = held.descriptor
-            held.descriptor = null // Ownership transfers to PdfRenderer below.
-            if (descriptor == null) {
-                terminate(context, held, TerminalOutcome.Failure("ข้อมูล PDF ถูกปิดแล้ว"))
+            val pdfDocument = held.pdfDocument
+            if (pdfDocument == null) {
+                terminate(context, held, TerminalOutcome.Failure("ข้อมูล PDF ในหน่วยความจำถูกปิดแล้ว"))
                 return@launch
             }
 
@@ -229,7 +258,7 @@ object InMemoryPrintSpooler {
             logEvent(held, "transport_connecting")
             var outcome: TerminalOutcome = TerminalOutcome.Success
             try {
-                val transportResult = printDocument(held, descriptor, settings, transport)
+                val transportResult = printDocument(held, pdfDocument, settings, transport)
                 outcome = when (transportResult) {
                     PrintTransportResult.Success -> TerminalOutcome.Success
                     is PrintTransportResult.Failure -> TerminalOutcome.Failure(transportResult.reason)
@@ -248,10 +277,11 @@ object InMemoryPrintSpooler {
 
     private suspend fun printDocument(
         held: ActiveJob,
-        descriptor: ParcelFileDescriptor,
+        pdfDocument: InMemoryPdfDocument,
         settings: ConnectorSettings,
         transport: SppPrinterTransport,
     ): PrintTransportResult = withContext(Dispatchers.IO) {
+        val descriptor = pdfDocument.openDescriptor()
         val renderer = try {
             PdfRenderer(descriptor)
         } catch (error: Throwable) {
@@ -299,6 +329,7 @@ object InMemoryPrintSpooler {
                                 bitmap = bitmap,
                                 band = band,
                                 threshold = settings.rasterThreshold,
+                                mode = settings.gsV0Mode,
                             )
                             session.write(bytes) { held.cancelRequested.get() }
                             pageBytes += bytes.size
@@ -359,8 +390,10 @@ object InMemoryPrintSpooler {
             held.previewTask = null
             held.transport?.cancelActiveSession()
             held.transport = null
-            held.descriptor?.closeQuietly()
-            held.descriptor = null
+            held.incomingDescriptor?.closeQuietly()
+            held.incomingDescriptor = null
+            held.pdfDocument?.close()
+            held.pdfDocument = null
             context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
             mutableState.value = PrintPreviewState.Idle(terminalMessage)
             // The displayed bitmap is released by StateFlow/Compose/GC. Recycling it here can

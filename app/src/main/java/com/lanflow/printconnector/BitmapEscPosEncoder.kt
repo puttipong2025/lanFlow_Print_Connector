@@ -61,10 +61,11 @@ object BitmapEscPosEncoder {
         bitmap: Bitmap,
         band: RasterBand,
         threshold: Int = DEFAULT_THRESHOLD,
+        mode: EscPosRasterEncoder.GsV0Mode = EscPosRasterEncoder.GsV0Mode.NORMAL_BINARY,
     ): ByteArray {
         require(band.startY >= 0 && band.heightDots > 0)
         require(band.startY + band.heightDots <= bitmap.height)
-        return encodeRows(bitmap.width, band.heightDots, threshold) { relativeY, row ->
+        return encodeRows(bitmap.width, band.heightDots, threshold, mode) { relativeY, row ->
             bitmap.getPixels(
                 row,
                 0,
@@ -82,6 +83,7 @@ object BitmapEscPosEncoder {
         widthDots: Int,
         heightDots: Int,
         threshold: Int = DEFAULT_THRESHOLD,
+        mode: EscPosRasterEncoder.GsV0Mode = EscPosRasterEncoder.GsV0Mode.NORMAL_BINARY,
         readRow: (y: Int, destination: IntArray) -> Unit,
     ): ByteArray {
         require(widthDots > 0 && heightDots > 0)
@@ -100,7 +102,7 @@ object BitmapEscPosEncoder {
             }
         }
 
-        return EscPosRasterEncoder.encodeRasterBand(widthBytes, heightDots, oneBitRows)
+        return EscPosRasterEncoder.encodeRasterBand(widthBytes, heightDots, oneBitRows, mode)
     }
 
     private fun isPrintableInk(color: Int, threshold: Int): Boolean {

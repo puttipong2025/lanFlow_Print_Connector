@@ -54,6 +54,8 @@ class MainActivity : ComponentActivity() {
     private var currentSettings by mutableStateOf(ConnectorSettings())
     private var bluetoothPermissionGranted by mutableStateOf(false)
     private var bluetoothEnabled by mutableStateOf(false)
+    private var diagnosticPrinting by mutableStateOf(false)
+    private var diagnosticMessage by mutableStateOf<String?>(null)
     private var bluetoothReceiverRegistered = false
     private val bluetoothStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -145,6 +147,24 @@ class MainActivity : ComponentActivity() {
                     ) {
                         Text("เปิดการตั้งค่าบริการพิมพ์")
                     }
+                    OutlinedButton(
+                        onClick = { chooseGsV0Mode() },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("รูปแบบ GS v 0: ${currentSettings.gsV0Mode.displayName}")
+                    }
+                    Button(
+                        enabled = previewState is PrintPreviewState.Idle &&
+                            !diagnosticPrinting &&
+                            currentSettings.printerAddress != null &&
+                            bluetoothPermissionGranted &&
+                            bluetoothEnabled,
+                        onClick = { printShortDiagnostic() },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (diagnosticPrinting) "กำลังพิมพ์ทดสอบ…" else "พิมพ์ทดสอบสั้น ๆ")
+                    }
+                    diagnosticMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
             }
 
@@ -186,11 +206,7 @@ class MainActivity : ComponentActivity() {
             )
         }
         Spacer(Modifier.height(4.dp))
-        Button(
-            enabled = currentSettings.printerAddress != null && bluetoothPermissionGranted && bluetoothEnabled,
-            onClick = { InMemoryPrintSpooler.print(applicationContext, currentSettings) },
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("ส่งพิมพ์ผ่าน Bluetooth") }
+        Text("งานจาก Chrome จะส่งผ่าน Bluetooth อัตโนมัติเมื่อพรีวิวพร้อม")
         OutlinedButton(
             onClick = { cancelActivePrintJob() },
             modifier = Modifier.fillMaxWidth(),
@@ -238,6 +254,9 @@ class MainActivity : ComponentActivity() {
                 lifecycleScope.launch {
                     settingsStore.savePrinter(device.name ?: "ไม่ทราบชื่อ", device.address)
                     currentSettings = settingsStore.get()
+                    if (InMemoryPrintSpooler.state.value is PrintPreviewState.Ready) {
+                        InMemoryPrintSpooler.print(applicationContext, currentSettings)
+                    }
                 }
             }
             .show()
@@ -246,6 +265,61 @@ class MainActivity : ComponentActivity() {
     private fun cancelActivePrintJob() {
         // Cancellation originates from the app UI; the service callback handles system-dialog cancellation.
         InMemoryPrintSpooler.cancelActive(applicationContext)
+    }
+
+    private fun chooseGsV0Mode() {
+        val modes = EscPosRasterEncoder.GsV0Mode.entries
+        AlertDialog.Builder(this)
+            .setTitle("เลือกรูปแบบ GS v 0")
+            .setSingleChoiceItems(
+                modes.map { it.displayName }.toTypedArray(),
+                modes.indexOf(currentSettings.gsV0Mode),
+            ) { dialog, index ->
+                val mode = modes[index]
+                lifecycleScope.launch {
+                    settingsStore.saveGsV0Mode(mode)
+                    currentSettings = settingsStore.get()
+                    diagnosticMessage = "เลือก ${mode.displayName} แล้ว"
+                }
+                dialog.dismiss()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun printShortDiagnostic() {
+        if (currentSettings.printerAddress == null) {
+            showMessage("เลือกเครื่องพิมพ์ที่จับคู่แล้วก่อน")
+            return
+        }
+        if (!hasBluetoothPermission()) {
+            showMessage("อนุญาต Bluetooth ก่อนพิมพ์ทดสอบ")
+            return
+        }
+        if (!bluetoothEnabled) {
+            showMessage("เปิด Bluetooth ก่อนพิมพ์ทดสอบ")
+            return
+        }
+
+        val settings = currentSettings
+        diagnosticPrinting = true
+        diagnosticMessage = "กำลังส่ง ASCII และลาย GS v 0 (${settings.gsV0Mode.displayName})"
+        lifecycleScope.launch {
+            diagnosticMessage = try {
+                when (val result = SppPrinterTransport(applicationContext).write(
+                    settings,
+                    PrinterDiagnostic.shortTest(settings.gsV0Mode, settings.cutAfterPrint),
+                )) {
+                    PrintTransportResult.Success ->
+                        "ส่งสำเร็จ: ตรวจ LANFLOW SPP TEST และกรอบ/แถบดำบนกระดาษ"
+                    is PrintTransportResult.Failure -> "พิมพ์ทดสอบไม่สำเร็จ: ${result.reason}"
+                }
+            } catch (error: Throwable) {
+                "พิมพ์ทดสอบไม่สำเร็จ: ${error.message ?: "ข้อผิดพลาดไม่ทราบสาเหตุ"}"
+            } finally {
+                diagnosticPrinting = false
+            }
+        }
     }
 
     private fun showMessage(message: String) {
