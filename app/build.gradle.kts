@@ -1,5 +1,26 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
+val releaseStoreFile = providers.environmentVariable("LANFLOW_UPLOAD_STORE_FILE")
+val releaseStorePassword = providers.environmentVariable("LANFLOW_UPLOAD_STORE_PASSWORD")
+val releaseKeyAlias = providers.environmentVariable("LANFLOW_UPLOAD_KEY_ALIAS")
+val releaseKeyPassword = providers.environmentVariable("LANFLOW_UPLOAD_KEY_PASSWORD")
+val hasReleaseSigning = listOf(
+    releaseStoreFile,
+    releaseStorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword,
+).all { it.isPresent }
+val hasPartialReleaseSigning = listOf(
+    releaseStoreFile,
+    releaseStorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword,
+).any { it.isPresent } && !hasReleaseSigning
+
+check(!hasPartialReleaseSigning) {
+    "Release signing requires all LANFLOW_UPLOAD_* environment variables; see docs/play-store-release-checklist.md"
+}
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -19,6 +40,25 @@ android {
 
         // Project-owned runner keeps device checks buildable without downloading AndroidX Test.
         testInstrumentationRunner = "com.lanflow.printconnector.LanFlowInstrumentationRunner"
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStoreFile.get())
+                storePassword = releaseStorePassword.get()
+                keyAlias = releaseKeyAlias.get()
+                keyPassword = releaseKeyPassword.get()
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
 
     buildFeatures {
